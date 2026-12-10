@@ -1,21 +1,140 @@
 const express = require("express");
 const connectDB = require('./config/database');
 const User = require('./modules/user');
+const bycrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const cookieParser = require("cookie-parser");
 const app = express();
 
 app.use(express.json());
+app.use(cookieParser());
 
 app.post("/signup", async (req,res) => {
-    //Create a new instance of User model
-    console.log("request==",req.body);
-    const userData = new User(req.body);
+    
     try{
-        await userData.save();
-        res.send("User data save successfully");      
+        //Create a new instance of User model
+        const userData = new User(req.body);
+        //validation
+
+        //Encrypt Data
+        const {firstName, lastName, emailId, password} = req.body;
+
+        const passwordHash = await bycrypt.hash(password,10);
+
+        await userData.save({
+            firstName,
+            lastName,
+            emailId,
+            password : passwordHash
+        });
+
+        res.status(200).json({
+            "message" : "User data save successfully"
+        });      
     }catch(err){
-        res.status(400).send("Something went wrong : " + err.message);
+        // res.status(400).send("ERROR : " + err.message);
+        if (err.name === "ValidationError") {
+            return res.status(400).json({
+                success: false,
+                message: "Validation failed",
+                errors: Object.values(err.errors).map(e => ({
+                    field: e.path,
+                    message: e.message
+                }))
+            });
+        }
+        if (err.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "Email already exists"
+            });
+        }
+        if (err.name === "CastError") {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID format"
+            });
+        } 
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
     }
 });
+
+app.use("/login",async (req,res) => {
+   try{
+        const {emailId, password} = req.body;
+
+        const user = await User.findOne({emailId : emailId});
+        if(!user){
+            res.status(401).json({
+                status : false,
+                message: "Invalid credentails"
+            })
+        }
+
+        const validPassword = await bycrypt.compare(password,user.password);
+
+        if(!validPassword)
+        {
+            res.status(401).json({
+                status : false,
+                message: "Invalid credentails"
+            })
+        }
+
+        //create a jwt token
+        const token = await jwt.sign({ _id: user._id }, "Dev@Tinder@#$12^^8$#@12#546$6");
+
+        if(!token)
+        {
+            res.status(400).json({
+                status : false,
+                message: "Something went wrong"
+            });
+        }
+        //store token in cookie        
+        res.cookie("token",token);
+
+        res.status(200).json({
+                status : true,
+                message: "Login Successfully"
+        })
+
+   }catch(err){
+        res.status(400).json({
+            'ERROR' : err.message
+        }) 
+    }
+});
+
+
+app.get("/profile", async (req,res) => {
+    try{
+        const {token} = req.cookies;
+
+        let decodeToken = jwt.verify(token,"Dev@Tinder@#$12^^8$#@12#546$6");
+        const {_id} = decodeToken;
+
+        const profile = await User.findById(_id);
+        if(!profile)
+        {
+            res.status(404).json({
+                status:false,
+                'message' : "User not found"
+            })
+        }
+        res.status(200).json({
+            data : profile
+        });
+
+    }catch(err){
+        res.status(400).json({
+            'ERROR' : err.message
+        });
+    }
+})
 
 //Get data by emailid
 app.get("/user", async (req,res) => {
@@ -61,7 +180,18 @@ app.delete('/user', async (req,res) => {
 //Update user
 app.patch('/user', async (req,res) => {
     const data = req.body;
+
     try{
+        const allowedUpdates = ["firstName", "lastName", "age", "skills", "photoUrl","gender"];
+
+        const isValidOperation = Object.keys(req.body).every((field) =>
+        allowedUpdates.includes(field)
+        );
+
+        if (!isValidOperation) {
+            throw new Error("Invalid updates!");
+        }
+
         const update = await User.findByIdAndUpdate(data.userId,data,{runValidators : true});
         // const update = await User.findByIdAndUpdate({_id : data.userId},data);
        
